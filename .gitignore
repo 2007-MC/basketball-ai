@@ -1,0 +1,14 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# 模型文件（体积大，暂不上传）
+*.pt
+*.pth
+*.h5
+
+# 系统文件
+.DS_Store
+Thumbs.db
