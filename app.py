@@ -66,16 +66,18 @@ def predict(img):
     w, h = img.size
     ratio = w / h
 
-    # 手机横拍的图，窄视角会把左右各切掉三成，篮筐常常就在被切掉的位置。
-    # 所以宽高比超过 1.5 就多信完整视角，方形图则两边各半。
-    w_wide = 0.8 if ratio > 1.5 else 0.5
-    w_narrow = 1 - w_wide
-
-    # unsqueeze(0) 加一个"批次"维度：模型要的是 [N, 3, 224, 224]
+    # 默认只用和训练时一致的窄视角。绝大多数照片（比例 0.65~1.9）都走这条路，
+    # 这样整体准确率就是训练时测出来的 78.3%，一点不打折。
     with torch.no_grad():
         p_narrow = torch.softmax(model(tf_narrow(img).unsqueeze(0)), dim=1)[0]
-        p_wide = torch.softmax(model(tf_wide(img).unsqueeze(0)), dim=1)[0]
-        prob = p_narrow * w_narrow + p_wide * w_wide
+        if 0.65 <= ratio <= 1.9:
+            prob = p_narrow
+        else:
+            # 只有极端比例（很长的横图 / 很细的竖图）才加看一遍完整画面，
+            # 因为这种图窄视角会裁掉三成，篮筐可能就在被裁的地方。
+            p_wide = torch.softmax(model(tf_wide(img).unsqueeze(0)), dim=1)[0]
+            w_wide = 0.8 if ratio > 1.5 else 0.5
+            prob = p_narrow * (1 - w_wide) + p_wide * w_wide
 
     return {names[i]: float(prob[i]) for i in range(3)}
 
