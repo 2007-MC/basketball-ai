@@ -16,6 +16,9 @@ flagged/
 # 训练日志
 _train*.log
 
+# 部署包（只用于上传到魔搭空间，不进仓库）
+_deploy/
+
 # 系统文件
 .DS_Store
 Thumbs.db
