@@ -81,7 +81,7 @@ criterion = nn.CrossEntropyLoss()
 optimizer = torch.optim.Adam(model.classifier[3].parameters(), lr=1e-3)
 
 # 训练
-for epoch in range(20):
+for epoch in range(25):
     model.train()
     total = correct = 0
     loss_sum = 0.0
@@ -114,3 +114,8 @@ print(f"\n测试准确率: {correct}/{total} = {correct / total:.3f}")
 print("--- 逐张结果 ---")
 for t, p in records:
     print(("对 " if t == p else "错 "), "真实:", names[t], " 模型猜:", names[p])
+
+# 保存模型：把训练好的权重存到硬盘，下次直接读，不用再训 20 轮
+save_path = BASE / "model.pth"
+torch.save({"state_dict": model.state_dict(), "classes": classes}, save_path)
+print(f"\n模型已保存: {save_path}")
