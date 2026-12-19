@@ -24,11 +24,36 @@ model.load_state_dict(ckpt["state_dict"])
 # eval() 切到"推理模式"：关掉 dropout 之类只在训练时用的东西
 model.eval()
 
-# ── 3. 预处理 ───────────────────────────────────────────
-# 必须和训练时测试集用的完全一致，否则模型看到的图和它学过的不是一回事
-tf = transforms.Compose([
+# ── 3. 预处理：两个视角一起看 ──────────────────────────
+# 视角 A（窄）：和训练时完全一致，缩放 256 再居中裁 224
+tf_narrow = transforms.Compose([
     transforms.Resize(256),
     transforms.CenterCrop(224),
+    transforms.ToTensor(),
+    transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225]),
+])
+
+
+class PadSquare:
+    """把任意宽高比的图补成正方形（补灰边），内容一点不裁。"""
+
+    def __init__(self, fill=(114, 114, 114)):
+        self.fill = fill
+
+    def __call__(self, img):
+        w, h = img.size
+        s = max(w, h)
+        if w == h:
+            return img
+        canvas = Image.new("RGB", (s, s), self.fill)
+        canvas.paste(img, ((s - w) // 2, (s - h) // 2))
+        return canvas
+
+
+# 视角 B（完整）：补成正方形后整体缩放，篮筐和人物全都留在画面里
+tf_wide = transforms.Compose([
+    PadSquare(),
+    transforms.Resize((224, 224)),
     transforms.ToTensor(),
     transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225]),
 ])
@@ -38,11 +63,20 @@ def predict(img):
     if img is None:
         return None
     img = img.convert("RGB")
-    # unsqueeze(0) 加一个"批次"维度：模型要的是 [N, 3, 224, 224]，单张图只有 [3, 224, 224]
-    x = tf(img).unsqueeze(0)
+    w, h = img.size
+    ratio = w / h
+
+    # 手机横拍的图，窄视角会把左右各切掉三成，篮筐常常就在被切掉的位置。
+    # 所以宽高比超过 1.5 就多信完整视角，方形图则两边各半。
+    w_wide = 0.8 if ratio > 1.5 else 0.5
+    w_narrow = 1 - w_wide
+
+    # unsqueeze(0) 加一个"批次"维度：模型要的是 [N, 3, 224, 224]
     with torch.no_grad():
-        out = model(x)
-        prob = torch.softmax(out, dim=1)[0]
+        p_narrow = torch.softmax(model(tf_narrow(img).unsqueeze(0)), dim=1)[0]
+        p_wide = torch.softmax(model(tf_wide(img).unsqueeze(0)), dim=1)[0]
+        prob = p_narrow * w_narrow + p_wide * w_wide
+
     return {names[i]: float(prob[i]) for i in range(3)}
 
 
