@@ -59,6 +59,17 @@ tf_wide = transforms.Compose([
 ])
 
 
+def crop_3_4(img):
+    """中心裁成 3:4，切掉竖图上下多出来的空画面。
+
+    手机竖拍经常上下各空一大截。补边会让里面的人更小，裁掉反而让人回到合理大小。
+    """
+    w, h = img.size
+    ch = min(h, int(w / 0.75))
+    y1 = max(0, (h - ch) // 2)
+    return img.crop((0, y1, w, y1 + ch))
+
+
 def predict(img):
     if img is None:
         return None
@@ -66,18 +77,20 @@ def predict(img):
     w, h = img.size
     ratio = w / h
 
-    # 默认只用和训练时一致的窄视角。绝大多数照片（比例 0.65~1.9）都走这条路，
-    # 这样整体准确率就是训练时测出来的 78.3%，一点不打折。
     with torch.no_grad():
         p_narrow = torch.softmax(model(tf_narrow(img).unsqueeze(0)), dim=1)[0]
+
         if 0.65 <= ratio <= 1.9:
+            # 正常比例：只用和训练一致的视角，准确率不打折（测试集 78.3%）
             prob = p_narrow
-        else:
-            # 只有极端比例（很长的横图 / 很细的竖图）才加看一遍完整画面，
-            # 因为这种图窄视角会裁掉三成，篮筐可能就在被裁的地方。
+        elif ratio > 1.9:
+            # 极长横图：窄视角左右要裁掉三成，篮筐可能正好被裁没，加看完整画面
             p_wide = torch.softmax(model(tf_wide(img).unsqueeze(0)), dim=1)[0]
-            w_wide = 0.8 if ratio > 1.5 else 0.5
-            prob = p_narrow * (1 - w_wide) + p_wide * w_wide
+            prob = p_narrow * 0.2 + p_wide * 0.8
+        else:
+            # 极细竖图：上下大片空景，补边反而让人更小，所以裁掉上下再看
+            prob = torch.softmax(
+                model(tf_narrow(crop_3_4(img)).unsqueeze(0)), dim=1)[0]
 
     return {names[i]: float(prob[i]) for i in range(3)}
 

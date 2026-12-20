@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""给一张图预测篮球动作。两个视角各看一遍，取平均。
+"""给一张图预测篮球动作。规则和 app.py 完全一致。
 
 用法：
     python predict.py 图片路径
@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 import torch
-from torchvision import transforms
+from torchvision import transforms, models
 from PIL import Image
 
 ROOT = Path(__file__).parent
@@ -48,6 +48,8 @@ view_wide = transforms.Compose([
     transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225]),
 ])
 
+CN = {"shooting": "投篮", "dribbling": "运球", "layup": "上篮"}
+
 
 def main():
     if len(sys.argv) < 2:
@@ -58,15 +60,13 @@ def main():
         print(f"找不到图片: {img_path}")
         return
 
-    # 先从文件里读回类别名和权重
     ckpt = torch.load(MODEL_PATH, map_location="cpu")
     classes = ckpt["classes"]
-    state = ckpt["state_dict"]
 
-    # 建一个和训练时同结构的网络，把权重塞进去
-    net = torch.hub.load("pytorch/vision", "mobilenet_v3_small", weights=None)
+    # 用 torchvision 自带的模型定义，不走 torch.hub 去 GitHub 拉仓库（网不通会卡死）
+    net = models.mobilenet_v3_small(weights=None)
     net.classifier[-1] = torch.nn.Linear(net.classifier[-1].in_features, len(classes))
-    net.load_state_dict(state)
+    net.load_state_dict(ckpt["state_dict"])
     net.eval()
 
     img = Image.open(img_path).convert("RGB")
@@ -74,23 +74,35 @@ def main():
     ratio = w / h
     print(f"图片: {img_path.name}  尺寸 {w}x{h}  宽高比 {ratio:.2f}")
 
-    # 横幅图被 CenterCrop 裁掉的越多，就越该信"完整视角"。
-    # 宽高比 1.5 以上（明显是横图）给完整视角 0.8 的票权，方形图两边各半。
-    w_wide = 0.8 if ratio > 1.5 else 0.5
-    w_narrow = 1 - w_wide
-
     with torch.no_grad():
         p_narrow = torch.softmax(net(view_narrow(img).unsqueeze(0)), dim=1)[0]
-        p_wide = torch.softmax(net(view_wide(img).unsqueeze(0)), dim=1)[0]
-        probs = p_narrow * w_narrow + p_wide * w_wide
+        # 规则和 app.py 一致
+        if 0.65 <= ratio <= 1.9:
+            probs = p_narrow
+            rule = "单视角"
+            p_wide = None
+        elif ratio > 1.9:
+            p_wide = torch.softmax(net(view_wide(img).unsqueeze(0)), dim=1)[0]
+            probs = p_narrow * 0.2 + p_wide * 0.8
+            rule = "极横图：完整视角占 80%"
+        else:
+            w, h = img.size
+            ch = min(h, int(w / 0.75))
+            y1 = max(0, (h - ch) // 2)
+            pb = torch.softmax(
+                net(view_narrow(img.crop((0, y1, w, y1 + ch))).unsqueeze(0)), dim=1)[0]
+            probs = pb
+            p_wide = None
+            rule = "极竖图：裁掉上下空白后单视角"
 
-    print(f"  投票权重: 窄视角 {w_narrow:.0%} / 完整视角 {w_wide:.0%}")
-    for name, p1, p2, pm in zip(classes, p_narrow, p_wide, probs):
-        print(f"  {name:10s} 窄视角 {p1.item() * 100:5.1f}%   "
-              f"完整视角 {p2.item() * 100:5.1f}%   加权 {pm.item() * 100:5.1f}%")
+    print(f"  走的规则: {rule}")
+    for i, name in enumerate(classes):
+        extra = "" if p_wide is None else f"   完整 {p_wide[i].item() * 100:5.1f}%"
+        print(f"  {CN.get(name, name):4s} 窄 {p_narrow[i].item() * 100:5.1f}%{extra}"
+              f"   最终 {probs[i].item() * 100:5.1f}%")
 
     best = probs.argmax().item()
-    print(f"最终判断: {classes[best]}   {probs[best].item() * 100:.1f}%")
+    print(f"最终判断: {CN.get(classes[best], classes[best])}   {probs[best].item() * 100:.1f}%")
 
 
 if __name__ == "__main__":
